@@ -1,0 +1,9 @@
+build/
+*.spec
+__pycache__/
+*.pyc
+SerialDebugger.exe
+*.exe.bak
+SerialDebugger.v*.exe
+*.update.exe
+logs/
