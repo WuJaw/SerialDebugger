@@ -2,16 +2,32 @@
 setlocal enabledelayedexpansion
 cd /d "%~dp0"
 
-set "PY=C:\Users\wuergou\AppData\Local\Programs\Python\Python38"
-
 echo ============================================
 echo   SerialDebugger - one-step release
 echo   build, then publish, then git commit + push
 echo ============================================
 
+rem --- Locate Python: local paths first, then py launcher, then PATH ---
+set "PY="
+for %%P in ("C:\Users\wuergou\AppData\Local\Programs\Python\Python38\python.exe" "C:\Users\mi\AppData\Local\Programs\Python\Python39\python.exe" "C:\Python314\python.exe") do if not defined PY if exist "%%~P" set "PY=%%~P"
+if not defined PY (
+  for /f "usebackq delims=" %%P in (`py -3 -c "import sys;print(sys.executable)" 2^>nul`) do set "PY=%%P"
+)
+if not defined PY (
+  for /f "usebackq delims=" %%P in (`python -c "import sys;print(sys.executable)" 2^>nul`) do set "PY=%%P"
+)
+if not defined PY (
+  echo [ERROR] Python not found.
+  pause
+  exit /b 1
+)
+for %%D in ("%PY%") do set "PYDIR=%%~dpD"
+echo Python : %PY%
+echo.
+
 rem Read version (same source as publish_release.py; temp file avoids nested quotes)
 set "VER="
-"%PY%\python.exe" -c "import publish_release; open('_ver.tmp','w').write(publish_release.read_version())"
+"%PY%" -c "import publish_release; open('_ver.tmp','w').write(publish_release.read_version())"
 if exist "_ver.tmp" (
     set /p VER=<_ver.tmp
     del /q "_ver.tmp"
@@ -19,8 +35,8 @@ if exist "_ver.tmp" (
 echo Current version: !VER!
 echo.
 
-if not exist "%PY%\Scripts\pyinstaller.exe" (
-    echo [ERROR] pyinstaller not found: %PY%\Scripts\pyinstaller.exe
+if not exist "%PYDIR%Scripts\pyinstaller.exe" (
+    echo [ERROR] pyinstaller not found: %PYDIR%Scripts\pyinstaller.exe
     pause
     exit /b 1
 )
@@ -44,7 +60,7 @@ if not errorlevel 1 (
 
 echo.
 echo [1/3] Building exe ...
-"%PY%\Scripts\pyinstaller.exe" -F -w -n SerialDebugger -y -i serial_icon.ico --add-data "serial_icon.ico;." --distpath . serial_debugger.py
+"%PYDIR%Scripts\pyinstaller.exe" -F -w -n SerialDebugger -y -i serial_icon.ico --add-data "serial_icon.ico;." --distpath . serial_debugger.py
 if errorlevel 1 (
     echo [ERROR] build failed
     pause
@@ -53,7 +69,7 @@ if errorlevel 1 (
 
 echo.
 echo [2/3] Publishing to GitHub Releases ...
-"%PY%\python.exe" publish_release.py
+"%PY%" publish_release.py
 if errorlevel 1 (
     echo [ERROR] publish failed
     pause
@@ -62,7 +78,7 @@ if errorlevel 1 (
 
 echo.
 echo [3/3] Git commit + push ...
-"%PY%\python.exe" python\autocommit.py
+"%PY%" python\autocommit.py
 if errorlevel 1 (
     echo [ERROR] git commit/push failed
     pause
