@@ -2,7 +2,7 @@
 """
 串口调试助手
 ========================================
-- 8 路串口同时监控，固定 115200 8N1
+- 8 路串口同时监控，波特率/数据位/校验/停止位按页签可选（默认 115200 8N1）
 - 每个通道下拉选择 COM 口，独立线程收发
 - 日志：每通道每小时一个文件，缓冲写入 + 每秒 flush
        路径 = logs/20261207/14/COM3_20261207_14.log（按日期/小时分目录）
@@ -41,10 +41,29 @@ else:
     APP_DIR = os.path.dirname(os.path.abspath(__file__))
 
 MAX_SERIAL_CH     = 8
-SERIAL_BAUDRATE   = 115200
-SERIAL_BYTESIZE   = serial.EIGHTBITS if serial else 8
-SERIAL_PARITY     = serial.PARITY_NONE if serial else 'N'
-SERIAL_STOPBITS   = serial.STOPBITS_ONE if serial else 1
+
+# 串口参数：每个选项卡独立可选，默认 115200 8N1
+BAUD_CHOICES      = ['300', '600', '1200', '2400', '4800', '9600',
+                     '19200', '38400', '57600', '115200', '230400', '460800', '921600']
+DATABITS_CHOICES  = ['8', '7', '6', '5']
+PARITY_CHOICES    = ['N', 'E', 'O', 'M', 'S']       # None/Even/Odd/Mark/Space
+STOPBITS_CHOICES  = ['1', '1.5', '2']
+
+def _sc(name, default):
+    return getattr(serial, name, default) if serial else default
+
+DEFAULT_BAUDRATE = 115200
+DEFAULT_DATABITS = '8'
+DEFAULT_PARITY   = 'N'
+DEFAULT_STOPBITS = '1'
+
+DATABITS_MAP = dict(zip(DATABITS_CHOICES, [
+    _sc('EIGHTBITS', 8), _sc('SEVENBITS', 7), _sc('SIXBITS', 6), _sc('FIVEBITS', 5)]))
+PARITY_MAP   = dict(zip(PARITY_CHOICES, [
+    _sc('PARITY_NONE', 'N'), _sc('PARITY_EVEN', 'E'), _sc('PARITY_ODD', 'O'),
+    _sc('PARITY_MARK', 'M'), _sc('PARITY_SPACE', 'S')]))
+STOPBITS_MAP = dict(zip(STOPBITS_CHOICES, [
+    _sc('STOPBITS_ONE', 1), _sc('STOPBITS_ONE_POINT_FIVE', 1.5), _sc('STOPBITS_TWO', 2)]))
 
 
 def _pick_log_dir(base):
@@ -309,7 +328,7 @@ class LogManager:
 
 # ==================== 串口通道 ====================
 class SerialChannel:
-    """单路串口：115200 8N1，独立线程读，日志名 = COM 号"""
+    """单路串口：参数由对应选项卡设置，独立线程读，日志名 = COM 号"""
 
     def __init__(self, slot, ui_q, log_mgr):
         self.slot = slot
@@ -323,9 +342,23 @@ class SerialChannel:
         self.thread = None
         self.fmt_mode = 'ASCII'   # 日志写入格式，跟随界面“显示”下拉（ASCII/HEX）
         self.reconnecting = False  # 是否处于断线重连中
+        self.params_desc = '%d %s%s%s' % (DEFAULT_BAUDRATE, DEFAULT_DATABITS,
+                                          DEFAULT_PARITY, DEFAULT_STOPBITS)  # 供日志/状态显示
+        self.baudrate = DEFAULT_BAUDRATE
+        self.bytesize = DATABITS_MAP[DEFAULT_DATABITS]
+        self.parity = PARITY_MAP[DEFAULT_PARITY]
+        self.stopbits = STOPBITS_MAP[DEFAULT_STOPBITS]
 
     def set_fmt_mode(self, mode):
         self.fmt_mode = mode
+
+    def set_serial_params(self, baudrate, bytesize, parity, stopbits, desc=None):
+        """连接前由选项卡带入参数；自动重连会沿用同一套。"""
+        self.baudrate = baudrate
+        self.bytesize = bytesize
+        self.parity = parity
+        self.stopbits = stopbits
+        self.params_desc = desc or str(baudrate)
 
     def is_running(self):
         return self.ser is not None and self.ser.is_open
@@ -335,10 +368,10 @@ class SerialChannel:
         try:
             s = serial.Serial(
                 port=port,
-                baudrate=SERIAL_BAUDRATE,
-                bytesize=SERIAL_BYTESIZE,
-                parity=SERIAL_PARITY,
-                stopbits=SERIAL_STOPBITS,
+                baudrate=self.baudrate,
+                bytesize=self.bytesize,
+                parity=self.parity,
+                stopbits=self.stopbits,
                 timeout=0.2,
                 write_timeout=0.5,
             )
@@ -362,9 +395,9 @@ class SerialChannel:
         self.reconnecting = False
         self.thread = threading.Thread(target=self._read_loop, daemon=True)
         self.thread.start()
-        RUNTIME.info('%s 已连接(115200 8N1)' % port)
+        RUNTIME.info('%s 已连接(%s)' % (port, self.params_desc))
         self.ui_q.put(('status', self.name, 'connected', port))
-        self.ui_q.put(('sys', '%s 已连接（115200 8N1），日志 %s' % (port, port)))
+        self.ui_q.put(('sys', '%s 已连接（%s），日志 %s' % (port, self.params_desc, port)))
         return True, ''
 
     def stop(self):
@@ -517,6 +550,29 @@ class ChannelView(ttk.Frame):
         ttk.Button(top, text='断开', command=self._on_disconnect, width=7).pack(side='left', padx=2)
         self.refresh_ports()
 
+        # --- 串口参数行：每个选项卡独立，默认 115200 8N1 ---
+        pb = ttk.Frame(self)
+        pb.pack(fill='x', padx=4, pady=(0, 2))
+        self.baud_var = tk.StringVar(value=str(DEFAULT_BAUDRATE))
+        self.databits_var = tk.StringVar(value=DEFAULT_DATABITS)
+        self.parity_var = tk.StringVar(value=DEFAULT_PARITY)
+        self.stopbits_var = tk.StringVar(value=DEFAULT_STOPBITS)
+        ttk.Label(pb, text='波特率:', width=7).pack(side='left')
+        self.baud_combo = ttk.Combobox(pb, textvariable=self.baud_var,
+                                       values=BAUD_CHOICES, width=9)
+        self.baud_combo.pack(side='left')
+        ttk.Label(pb, text='数据位:').pack(side='left', padx=(8, 0))
+        ttk.Combobox(pb, textvariable=self.databits_var, values=DATABITS_CHOICES,
+                     state='readonly', width=4).pack(side='left')
+        ttk.Label(pb, text='校验:').pack(side='left', padx=(8, 0))
+        ttk.Combobox(pb, textvariable=self.parity_var, values=PARITY_CHOICES,
+                     state='readonly', width=4).pack(side='left')
+        ttk.Label(pb, text='停止位:').pack(side='left', padx=(8, 0))
+        ttk.Combobox(pb, textvariable=self.stopbits_var, values=STOPBITS_CHOICES,
+                     state='readonly', width=5).pack(side='left')
+        ttk.Label(pb, text='(N无 E偶 O奇 M标 S空)',
+                  foreground='#888888').pack(side='left', padx=(6, 0))
+
         # --- 显示区 ---
         mid = ttk.Frame(self)
         mid.pack(fill='both', expand=True, padx=4, pady=2)
@@ -559,9 +615,32 @@ class ChannelView(ttk.Frame):
             label = port if port else ('空闲' + self.name[3:])   # COM1 -> 空闲1
             self.title_cb(label)
 
+    def serial_params(self):
+        """读取本页签参数，返回 (baudrate, bytesize, parity, stopbits, desc)。"""
+        raw = self.baud_var.get().strip()
+        try:
+            baud = int(raw)
+            if baud <= 0:
+                raise ValueError
+        except ValueError:
+            raise ValueError('波特率必须是正整数: %s' % raw)
+        bits = self.databits_var.get()
+        par = self.parity_var.get()
+        stop = self.stopbits_var.get()
+        if bits not in DATABITS_MAP or par not in PARITY_MAP or stop not in STOPBITS_MAP:
+            raise ValueError('串口参数不完整')
+        desc = '%d %s%s%s' % (baud, bits, par, stop)
+        return baud, DATABITS_MAP[bits], PARITY_MAP[par], STOPBITS_MAP[stop], desc
+
     def _on_connect(self):
-        if self.conn_cb:
-            self.conn_cb(self.port_var.get())
+        if not self.conn_cb:
+            return
+        try:
+            params = self.serial_params()
+        except ValueError as e:
+            messagebox.showwarning('参数错误', str(e), parent=self)
+            return
+        self.conn_cb(self.port_var.get(), params)
 
     def _on_disconnect(self):
         if self.disc_cb:
@@ -627,7 +706,7 @@ class ChannelView(ttk.Frame):
 class App:
     def __init__(self, root):
         self.root = root
-        self.root.title('串口调试助手  |  COM x8  |  115200 8N1')
+        self.root.title('串口调试助手  |  COM x8  |  参数按页签设置')
         self.root.geometry('1000x760')
         # 窗口标题栏图标（源码运行取脚本目录，打包后取 _MEIPASS）
         try:
@@ -674,10 +753,12 @@ class App:
         self.sys_text.pack(fill='x', padx=6, pady=(0, 6))
         self.sys_text.configure(state='disabled')
 
-    def _serial_connect(self, ch, port):
+    def _serial_connect(self, ch, port, params):
         if not port:
             messagebox.showwarning('提示', '请先选择串口号', parent=self.root)
             return
+        baud, bits, par, stop, desc = params
+        ch.set_serial_params(baud, bits, par, stop, desc)
         ok, err = ch.start(port)
         if not ok:
             messagebox.showerror('连接失败', err, parent=self.root)
@@ -688,7 +769,7 @@ class App:
         self.ports = self.ports[:MAX_SERIAL_CH]
         for v in self.tab_views:
             v.combo['values'] = self.ports
-        self.info_var.set('  扫描到 %d 个串口  |  %d 个选项卡  |  115200 8N1' %
+        self.info_var.set('  扫描到 %d 个串口  |  %d 个选项卡  |  参数按页签设置' %
                           (len(self.ports), len(self.tab_views)))
 
     def _add_tab(self):
@@ -712,7 +793,7 @@ class App:
         v = ChannelView(
             self.nb, ch.name, self.q,
             send_cb=lambda data, c=ch: c.send(data),
-            conn_cb=lambda p, c=ch: self._serial_connect(c, p),
+            conn_cb=lambda p, params, c=ch: self._serial_connect(c, p, params),
             disc_cb=lambda c=ch: c.stop(),
             mode_cb=lambda mode, c=ch: c.set_fmt_mode(mode),
         )
@@ -725,7 +806,7 @@ class App:
         self.views[ch.name] = v
         self.tab_views.append(v)
         self.nb.select(v)
-        self.info_var.set('  扫描到 %d 个串口  |  %d 个选项卡  |  115200 8N1' %
+        self.info_var.set('  扫描到 %d 个串口  |  %d 个选项卡  |  参数按页签设置' %
                           (len(self.ports), len(self.tab_views)))
         RUNTIME.info('添加选项卡 %s（%s）' % (ch.name, port))
 
@@ -748,7 +829,7 @@ class App:
         self.tab_views = [v for v in self.tab_views if v is not view]
         if self.tab_views:
             self.nb.select(self.tab_views[0])
-        self.info_var.set('  扫描到 %d 个串口  |  %d 个选项卡  |  115200 8N1' %
+        self.info_var.set('  扫描到 %d 个串口  |  %d 个选项卡  |  参数按页签设置' %
                           (len(self.ports), len(self.tab_views)))
         RUNTIME.info('删除选项卡 %s（%s）' % (self.serials[slot].name, port))
 
