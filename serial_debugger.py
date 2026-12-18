@@ -644,6 +644,7 @@ class App:
         self.serials = [SerialChannel(i, self.q, self.log_mgr) for i in range(MAX_SERIAL_CH)]
         self.views = {}
         self.tab_views = []   # 当前显示的页签（按扫描顺序），空闲通道不建页签
+        self.closed_ports = set()   # 用户手动关闭的页签，本次运行内不再自动恢复
         self.sys_lines = []
         self._build_ui()
         self.root.protocol('WM_DELETE_WINDOW', self._on_close)
@@ -662,6 +663,17 @@ class App:
         # 页签：只显示真实扫描到的 COM 口，空闲通道不建页签
         self.nb = ttk.Notebook(self.root)
         self.nb.pack(fill='both', expand=True, padx=6, pady=(0, 6))
+        # 页签栏右上角小 ×：一键关闭当前选中的整个工作选项卡
+        self.tab_close_btn = tk.Button(
+            self.nb, text='×', width=2, font=('Consolas', 11, 'bold'),
+            foreground='#c62828', activeforeground='#ffffff',
+            activebackground='#c62828', relief='flat', bd=0,
+            command=self._close_current_tab)
+        self.tab_close_btn.place(relx=1.0, rely=0.0, anchor='ne', x=-3, y=1)
+        self.tab_close_btn.bind('<Enter>',
+                                lambda e: self.tab_close_btn.configure(bg='#ffebee'))
+        self.tab_close_btn.bind('<Leave>',
+                                lambda e: self.tab_close_btn.configure(bg='#f0f0f0'))
         self._sync_ports()
 
         # 底部系统消息
@@ -679,43 +691,82 @@ class App:
             messagebox.showerror('连接失败', err, parent=self.root)
 
     def _sync_ports(self):
-        """按真实扫描结果增删页签：只显示存在的 COM 口，最多 8 个。"""
+        """按真实扫描结果增删页签：只显示存在的 COM 口，最多 8 个。
+
+        页签与通道 slot 固定绑定：关闭中间页签后，其余页签仍连着原通道，
+        不会错位。用户手动关闭的端口记入 closed_ports，刷新时不再复活。
+        """
         ports = [p.device for p in list_ports.comports()] if list_ports else []
-        ports = ports[:MAX_SERIAL_CH]
-        cur = len(self.tab_views)
+        ports = [p for p in ports[:MAX_SERIAL_CH] if p not in self.closed_ports]
 
-        if len(ports) < cur:
-            # 移除多余页签：先断开对应串口，再销毁页签
-            for i in range(len(ports), cur):
-                v = self.tab_views[i]
-                self.serials[i].stop()
+        alive = {v.slot: v for v in self.tab_views}
+        wanted = set(ports)
+
+        # 端口已消失的：停通道、移除页签
+        for slot, v in list(alive.items()):
+            if v.port_var.get() not in wanted:
+                self.serials[slot].stop()
                 self.nb.forget(v)
-                self.views.pop('COM%d' % (i + 1), None)
-            self.tab_views = self.tab_views[:len(ports)]
+                self.views.pop(self.serials[slot].name, None)
+                del alive[slot]
 
-        for i, port in enumerate(ports):
-            if i < len(self.tab_views):
-                v = self.tab_views[i]
+        new_views = []
+        for port in ports:
+            # 先按端口名复用已有页签，保住 slot 与数据流的绑定
+            hit = [s for s, v in alive.items() if v.port_var.get() == port]
+            if hit:
+                slot = hit[0]
+                v = alive.pop(slot)
             else:
-                name = 'COM%d' % (i + 1)
-                ch = self.serials[i]
+                used = set(alive) | {vv.slot for vv in new_views}
+                slot = next((i for i in range(MAX_SERIAL_CH) if i not in used), None)
+                if slot is None:
+                    break
+                ch = self.serials[slot]
                 v = ChannelView(
-                    self.nb, name, self.q,
+                    self.nb, ch.name, self.q,
                     send_cb=lambda data, c=ch: c.send(data),
                     conn_cb=lambda port, c=ch: self._serial_connect(c, port),
                     disc_cb=lambda c=ch: c.stop(),
                     mode_cb=lambda mode, c=ch: c.set_fmt_mode(mode),
                 )
+                v.slot = slot
                 ch.set_fmt_mode(v.hex_mode.get())
                 self.nb.add(v, text=port)
                 v.title_cb = lambda text, w=v: self.nb.tab(w, text=text)
-                self.views[name] = v
-                self.tab_views.append(v)
+                self.views[ch.name] = v
             v.combo['values'] = ports
             v.port_var.set(port)
             v._update_title()
+            new_views.append(v)
 
+        self.tab_views = new_views
         self.info_var.set('  扫描到 %d 个串口，115200 8N1' % len(ports))
+
+    def _close_current_tab(self):
+        """关闭当前选中的整个工作选项卡：断开串口、移除页签，刷新不再复活。"""
+        sel = self.nb.select()
+        if not sel:
+            return
+        view = next((v for v in self.tab_views if str(v) == str(sel)), None)
+        if view is None:
+            return
+        port = view.port_var.get()
+        slot = getattr(view, 'slot', -1)
+        if slot < 0 or slot >= len(self.serials):
+            return
+        if port:
+            self.closed_ports.add(port)
+        self.serials[slot].stop()
+        self.nb.forget(view)
+        self.views.pop(self.serials[slot].name, None)
+        self.tab_views = [v for v in self.tab_views if v is not view]
+        remain = [p.device for p in list_ports.comports()] if list_ports else []
+        remain = [p for p in remain if p not in self.closed_ports]
+        for v in self.tab_views:
+            v.combo['values'] = remain
+        self.info_var.set('  已关闭 %s 选项卡，剩余 %d 个' %
+                          (port or self.serials[slot].name, len(self.tab_views)))
 
     def _refresh_all_ports(self):
         try:
