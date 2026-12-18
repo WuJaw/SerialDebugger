@@ -1117,12 +1117,13 @@ class App:
         ttk.Label(bar, textvariable=self.info_var).pack(side='left')
         if serial is None:
             ttk.Label(bar, text='[未安装 pyserial]', foreground='red').pack(side='left')
-        # 最右：手动增删选项卡（页签的增减只由这两个按钮控制）
-        ttk.Button(bar, text='删除选项卡', command=self._remove_tab, width=12).pack(side='right', padx=2)
-        ttk.Button(bar, text='添加选项卡', command=self._add_tab, width=12).pack(side='right', padx=(4, 2))
+        # 右侧按钮：side='right' 先 pack 的更靠右，所以检查更新放第一个 → 最右。
         # 检查更新（最右，紧挨窗口边缘）
         self.btn_update = ttk.Button(bar, text='检查更新', command=self.on_update, width=10)
-        self.btn_update.pack(side='right', padx=(4, 2))
+        self.btn_update.pack(side='right', padx=(2, 2))
+        # 手动增删选项卡（页签的增减只由这两个按钮控制）
+        ttk.Button(bar, text='删除选项卡', command=self._remove_tab, width=12).pack(side='right', padx=2)
+        ttk.Button(bar, text='添加选项卡', command=self._add_tab, width=12).pack(side='right', padx=(4, 2))
         # 更新进度条：平时高度占位很小
         self.pb = ttk.Progressbar(self.root, orient='horizontal', mode='determinate', maximum=100)
 
