@@ -644,7 +644,6 @@ class App:
         self.serials = [SerialChannel(i, self.q, self.log_mgr) for i in range(MAX_SERIAL_CH)]
         self.views = {}
         self.tab_views = []   # 当前显示的页签（按扫描顺序），空闲通道不建页签
-        self.closed_ports = set()   # 用户手动关闭的页签，本次运行内不再自动恢复
         self.sys_lines = []
         self._build_ui()
         self.root.protocol('WM_DELETE_WINDOW', self._on_close)
@@ -660,20 +659,18 @@ class App:
         if serial is None:
             ttk.Label(bar, text='[未安装 pyserial]', foreground='red').pack(side='left')
 
-        # 页签：只显示真实扫描到的 COM 口，空闲通道不建页签
-        self.nb = ttk.Notebook(self.root)
-        self.nb.pack(fill='both', expand=True, padx=6, pady=(0, 6))
-        # 页签栏右上角小 ×：一键关闭当前选中的整个工作选项卡
+        # 顶部栏最右：小 × 关闭当前选中的整个工作选项卡（放在工具栏避免被页签遮挡）
         self.tab_close_btn = tk.Button(
-            self.nb, text='×', width=2, font=('Consolas', 11, 'bold'),
+            bar, text='×', width=2, font=('Consolas', 11, 'bold'),
             foreground='#c62828', activeforeground='#ffffff',
             activebackground='#c62828', relief='flat', bd=0,
             command=self._close_current_tab)
-        self.tab_close_btn.place(relx=1.0, rely=0.0, anchor='ne', x=-3, y=1)
-        self.tab_close_btn.bind('<Enter>',
-                                lambda e: self.tab_close_btn.configure(bg='#ffebee'))
-        self.tab_close_btn.bind('<Leave>',
-                                lambda e: self.tab_close_btn.configure(bg='#f0f0f0'))
+        self.tab_close_btn.pack(side='right', padx=(4, 2))
+        ttk.Label(bar, text='关闭选项卡:').pack(side='right')
+
+        # 页签：只显示真实扫描到的 COM 口，空闲通道不建页签
+        self.nb = ttk.Notebook(self.root)
+        self.nb.pack(fill='both', expand=True, padx=6, pady=(0, 6))
         self._sync_ports()
 
         # 底部系统消息
@@ -694,10 +691,10 @@ class App:
         """按真实扫描结果增删页签：只显示存在的 COM 口，最多 8 个。
 
         页签与通道 slot 固定绑定：关闭中间页签后，其余页签仍连着原通道，
-        不会错位。用户手动关闭的端口记入 closed_ports，刷新时不再复活。
+        不会错位。关闭只是移除页签，刷新会按真实扫描结果重新扫出。
         """
         ports = [p.device for p in list_ports.comports()] if list_ports else []
-        ports = [p for p in ports[:MAX_SERIAL_CH] if p not in self.closed_ports]
+        ports = ports[:MAX_SERIAL_CH]
 
         alive = {v.slot: v for v in self.tab_views}
         wanted = set(ports)
@@ -744,7 +741,7 @@ class App:
         self.info_var.set('  扫描到 %d 个串口，115200 8N1' % len(ports))
 
     def _close_current_tab(self):
-        """关闭当前选中的整个工作选项卡：断开串口、移除页签，刷新不再复活。"""
+        """关闭当前选中的整个工作选项卡：断开串口、移除页签。刷新可重新扫出。"""
         sel = self.nb.select()
         if not sel:
             return
@@ -755,17 +752,13 @@ class App:
         slot = getattr(view, 'slot', -1)
         if slot < 0 or slot >= len(self.serials):
             return
-        if port:
-            self.closed_ports.add(port)
         self.serials[slot].stop()
         self.nb.forget(view)
         self.views.pop(self.serials[slot].name, None)
         self.tab_views = [v for v in self.tab_views if v is not view]
-        remain = [p.device for p in list_ports.comports()] if list_ports else []
-        remain = [p for p in remain if p not in self.closed_ports]
-        for v in self.tab_views:
-            v.combo['values'] = remain
-        self.info_var.set('  已关闭 %s 选项卡，剩余 %d 个' %
+        if self.tab_views:
+            self.nb.select(self.tab_views[0])
+        self.info_var.set('  已关闭 %s 选项卡，剩余 %d 个（刷新可重新扫出）' %
                           (port or self.serials[slot].name, len(self.tab_views)))
 
     def _refresh_all_ports(self):
