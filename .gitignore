@@ -7,3 +7,5 @@ SerialDebugger.exe
 SerialDebugger.v*.exe
 *.update.exe
 logs/
+
+*.ico.bak

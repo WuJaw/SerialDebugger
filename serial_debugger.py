@@ -1084,7 +1084,7 @@ def apply_update(new_path):
 class App:
     def __init__(self, root):
         self.root = root
-        self.root.title('串口调试助手  |  多通道  |  参数按页签设置')
+        self.root.title('串口调试助手 V%s  |  多通道  |  参数按页签设置' % VERSION)
         self.root.geometry('1320x760')
         # 窗口标题栏图标（源码运行取脚本目录，打包后取 _MEIPASS）
         try:
@@ -1113,6 +1113,9 @@ class App:
         bar = ttk.Frame(self.root)
         bar.pack(fill='x', padx=6, pady=6)
         ttk.Button(bar, text='刷新串口', command=self._refresh_all_ports, width=10).pack(side='left')
+        # 当前版本号（软件内常驻显示）
+        ttk.Label(bar, text='V%s' % VERSION, foreground='#2b5fa8',
+                  font=('Consolas', 10, 'bold')).pack(side='left', padx=(6, 0))
         self.info_var = tk.StringVar()
         ttk.Label(bar, textvariable=self.info_var).pack(side='left')
         if serial is None:
@@ -1299,21 +1302,8 @@ class App:
 
     # ---- 自动更新 ----
     def on_version_history(self):
-        """弹窗显示版本记录。"""
-        text = (
-            'SerialDebugger 版本记录\n'
-            '────────────────────────\n'
-            'V1.0.0  当前版本\n'
-            '  · 多串口同时监控，通道数量不限\n'
-            '  · 串口参数按页签独立设置：波特率(最高3M)/数据位/\n'
-            '    校验/停止位，默认 115200 8N1\n'
-            '  · 顶部按钮手动添加/删除选项卡，刷新只更新串口列表\n'
-            '  · 显示区终端式按键直发：回车/TAB/字母/方向键/F键，\n'
-            '    Ctrl+字母发控制字符(0x01~0x1A)\n'
-            '  · ASCII 模式自动解析 ANSI 颜色，HEX 模式显示原始字节\n'
-            '  · 每通道每小时一个日志文件，ASCII/HEX 随显示模式\n'
-            '  · 检查更新：GitHub Releases 多镜像下载 + 自替换重启\n'
-        )
+        """弹窗显示版本记录（精简）。"""
+        text = 'SerialDebugger V%s（当前版本）\n多串口 · 按页签设置参数 · 终端按键直发 · ANSI 颜色 · 自动更新' % VERSION
         messagebox.showinfo('版本记录', text, parent=self.root)
 
     def _pb_show(self, indeterminate=False):
