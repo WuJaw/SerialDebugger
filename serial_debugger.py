@@ -593,6 +593,9 @@ class ChannelView(ttk.Frame):
         ttk.Button(bot, text='发送', command=self._on_send, width=7).pack(side='left', padx=(4, 2))
         ttk.Button(bot, text='清屏', command=self._clear, width=6).pack(side='left', padx=2)
 
+        # 组合键直发：焦点在本页签内时 Ctrl+字母 → 控制字符经本通道串口发出
+        self._bind_ctrl_send(self)
+
     def refresh_ports(self):
         if list_ports is None:
             self.combo['values'] = []
@@ -639,6 +642,27 @@ class ChannelView(ttk.Frame):
     def _on_disconnect(self):
         if self.disc_cb:
             self.disc_cb()
+
+    def _bind_ctrl_send(self, widget):
+        """递归给页签内所有控件绑定 Ctrl+字母直发（控件级绑定优先于类默认复制/粘贴）。"""
+        try:
+            widget.bind('<Control-KeyPress>', self._on_ctrl_key)
+        except Exception:
+            pass
+        for child in widget.winfo_children():
+            self._bind_ctrl_send(child)
+
+    def _on_ctrl_key(self, event):
+        """Ctrl+字母 → ASCII 控制字符（A=0x01…Z=0x1A），经本通道串口发出。"""
+        # 用 keysym：Ctrl+C 时 char 是 \x03，keysym 才是 'c'
+        key = (event.keysym or '').lower()
+        if len(key) != 1 or not ('a' <= key <= 'z'):
+            return   # 非 Ctrl+字母交回 Tk 默认处理
+        code = ord(key) - ord('a') + 1
+        ok, err = self.send_cb(bytes([code]))
+        if not ok:
+            messagebox.showwarning('发送失败', err, parent=self)
+        return 'break'   # 吞掉事件，避免触发后续默认绑定
 
     def _on_send(self):
         raw = self.entry.get()
