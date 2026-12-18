@@ -1121,6 +1121,9 @@ class App:
         # 检查更新（最右，紧挨窗口边缘）
         self.btn_update = ttk.Button(bar, text='检查更新', command=self.on_update, width=10)
         self.btn_update.pack(side='right', padx=(2, 2))
+        # 版本记录（紧挨检查更新左侧）
+        ttk.Button(bar, text='版本记录', command=self.on_version_history, width=10).pack(
+            side='right', padx=2)
         # 手动增删选项卡（页签的增减只由这两个按钮控制）
         ttk.Button(bar, text='删除选项卡', command=self._remove_tab, width=12).pack(side='right', padx=2)
         ttk.Button(bar, text='添加选项卡', command=self._add_tab, width=12).pack(side='right', padx=(4, 2))
@@ -1295,6 +1298,24 @@ class App:
             self.sys_text.see('end')
 
     # ---- 自动更新 ----
+    def on_version_history(self):
+        """弹窗显示版本记录。"""
+        text = (
+            'SerialDebugger 版本记录\n'
+            '────────────────────────\n'
+            'V1.0.0  当前版本\n'
+            '  · 多串口同时监控，通道数量不限\n'
+            '  · 串口参数按页签独立设置：波特率(最高3M)/数据位/\n'
+            '    校验/停止位，默认 115200 8N1\n'
+            '  · 顶部按钮手动添加/删除选项卡，刷新只更新串口列表\n'
+            '  · 显示区终端式按键直发：回车/TAB/字母/方向键/F键，\n'
+            '    Ctrl+字母发控制字符(0x01~0x1A)\n'
+            '  · ASCII 模式自动解析 ANSI 颜色，HEX 模式显示原始字节\n'
+            '  · 每通道每小时一个日志文件，ASCII/HEX 随显示模式\n'
+            '  · 检查更新：GitHub Releases 多镜像下载 + 自替换重启\n'
+        )
+        messagebox.showinfo('版本记录', text, parent=self.root)
+
     def _pb_show(self, indeterminate=False):
         self.pb.stop()
         self.pb.configure(mode='indeterminate' if indeterminate else 'determinate', maximum=100)
