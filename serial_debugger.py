@@ -14,12 +14,18 @@
 """
 
 import os
+import re
 import sys
+import json
+import subprocess
+import tempfile
 import threading
 import queue
 import time
 import datetime
 import traceback
+import urllib.request
+import urllib.error
 import tkinter as tk
 from tkinter import ttk, messagebox, scrolledtext
 
@@ -32,6 +38,17 @@ except ImportError:
 
 # ==================== 配置 ====================
 VERSION = '1.0.0'
+
+# ---- 自动更新配置（参考 LogAnalyzer）----
+# 发布新版：在 GitHub 仓库建 Release，tag 用 v<版本号>，把 SerialDebugger.exe 作为附件上传。
+UPDATE_REPO = 'WuJaw/SerialDebugger'
+UPDATE_API = 'https://api.github.com/repos/%s/releases/latest' % UPDATE_REPO
+# 国内加速镜像：前缀 + 原始 release URL，按顺序尝试，最后回退 GitHub 原地址。
+# 校验 PE 头 + 大小，防止错误页/旧文件被当成新版本。
+UPDATE_MIRRORS = (
+    'https://gh-proxy.com/',
+    'https://ghfast.top/',
+)
 
 # 程序所在目录：打包后取 exe 所在目录，源码运行取脚本目录。
 # 日志目录基于它做绝对路径，避免 cwd 不同导致日志写丢。
@@ -521,6 +538,27 @@ class SerialChannel:
 # ==================== UI 组件 ====================
 class ChannelView(ttk.Frame):
     """单个串口页：状态栏 + 显示区 + 发送区"""
+    # ANSI SGR 16 色：0-7 标准色，8-15 亮色
+    ANSI_COLORS = (
+        '#000000', '#cd0000', '#00cd00', '#cdcd00',
+        '#0000cd', '#cd00cd', '#00cdcd', '#e5e5e5',
+        '#7f7f7f', '#ff0000', '#00ff00', '#ffff00',
+        '#0000ff', '#ff00ff', '#00ffff', '#ffffff',
+    )
+    DISPLAY_FONT = ('Consolas', 10) if sys.platform == 'win32' else ('Courier New', 10)
+    # 显示区获得焦点时的终端按键映射（Ctrl 组合交给原控制字符逻辑处理）
+    TERMINAL_KEYS = {
+        'Return': b'\r\n', 'KP_Enter': b'\r\n',
+        'BackSpace': b'\x7f', 'Tab': b'\t', 'Escape': b'\x1b',
+        'Up': b'\x1b[A', 'Down': b'\x1b[B',
+        'Right': b'\x1b[C', 'Left': b'\x1b[D',
+        'Home': b'\x1b[H', 'End': b'\x1b[F',
+        'Insert': b'\x1b[2~', 'Delete': b'\x1b[3~',
+        'Prior': b'\x1b[5~', 'Next': b'\x1b[6~',   # PageUp / PageDown
+        'F1': b'\x1bOP', 'F2': b'\x1bOQ', 'F3': b'\x1bOR', 'F4': b'\x1bOS',
+        'F5': b'\x1b[15~', 'F6': b'\x1b[17~', 'F7': b'\x1b[18~', 'F8': b'\x1b[19~',
+        'F9': b'\x1b[20~', 'F10': b'\x1b[21~', 'F11': b'\x1b[23~', 'F12': b'\x1b[24~',
+    }
 
     def __init__(self, parent, name, ui_q, send_cb, conn_cb, disc_cb, mode_cb=None):
         super().__init__(parent)
@@ -535,35 +573,40 @@ class ChannelView(ttk.Frame):
         self.hex_mode = tk.StringVar(value='ASCII')
         self.status_var = tk.StringVar(value='未连接')
         self.port_var = tk.StringVar()
+        # ANSI SGR 跨包解析状态
+        self.ansi_buf = b''      # 未解析完的转义序列（如被拆成两包的 ESC[31m）
+        self.ansi_state = dict(fg=None, bg=None, bold=False,
+                               underline=False, reverse=False)
 
-        # --- 顶部控制栏：状态 / 端口 / 串口参数 / 连接断开，全部一行 ---
+        # --- 顶部控制栏：状态 / 端口 / 串口参数 / 连接断开，全部一行（紧凑间距）---
         top = ttk.Frame(self)
-        top.pack(fill='x', padx=4, pady=(4, 2))
-        ttk.Label(top, text='状态:', width=6).pack(side='left')
-        ttk.Label(top, textvariable=self.status_var, foreground='#888888', width=8).pack(side='left')
-        ttk.Label(top, text='端口:').pack(side='left', padx=(8, 0))
+        top.pack(fill='x', padx=3, pady=(3, 2))
+        ttk.Label(top, text='状态:').pack(side='left')
+        ttk.Label(top, textvariable=self.status_var, foreground='#888888',
+                  width=6).pack(side='left', padx=(2, 0))
+        ttk.Label(top, text='端口:').pack(side='left', padx=(6, 0))
         self.combo = ttk.Combobox(top, textvariable=self.port_var, state='readonly', width=12)
-        self.combo.pack(side='left')
+        self.combo.pack(side='left', padx=(2, 0))
         self.combo.bind('<<ComboboxSelected>>', lambda e: self._update_title())
 
         self.baud_var = tk.StringVar(value=str(DEFAULT_BAUDRATE))
         self.databits_var = tk.StringVar(value=DEFAULT_DATABITS)
         self.parity_var = tk.StringVar(value=DEFAULT_PARITY)
         self.stopbits_var = tk.StringVar(value=DEFAULT_STOPBITS)
-        ttk.Label(top, text='波特率:').pack(side='left', padx=(12, 0))
+        ttk.Label(top, text='波特率:').pack(side='left', padx=(6, 0))
         self.baud_combo = ttk.Combobox(top, textvariable=self.baud_var,
                                        values=BAUD_CHOICES, width=8)
-        self.baud_combo.pack(side='left')
-        ttk.Label(top, text='数据位:').pack(side='left', padx=(8, 0))
+        self.baud_combo.pack(side='left', padx=(2, 0))
+        ttk.Label(top, text='数据位:').pack(side='left', padx=(6, 0))
         ttk.Combobox(top, textvariable=self.databits_var, values=DATABITS_CHOICES,
-                     state='readonly', width=4).pack(side='left')
-        ttk.Label(top, text='校验:').pack(side='left', padx=(8, 0))
+                     state='readonly', width=4).pack(side='left', padx=(2, 0))
+        ttk.Label(top, text='校验:').pack(side='left', padx=(6, 0))
         ttk.Combobox(top, textvariable=self.parity_var, values=PARITY_CHOICES,
-                     state='readonly', width=4).pack(side='left')
-        ttk.Label(top, text='停止位:').pack(side='left', padx=(8, 0))
+                     state='readonly', width=4).pack(side='left', padx=(2, 0))
+        ttk.Label(top, text='停止位:').pack(side='left', padx=(6, 0))
         ttk.Combobox(top, textvariable=self.stopbits_var, values=STOPBITS_CHOICES,
-                     state='readonly', width=5).pack(side='left')
-        ttk.Button(top, text='连接', command=self._on_connect, width=6).pack(side='left', padx=(12, 2))
+                     state='readonly', width=5).pack(side='left', padx=(2, 0))
+        ttk.Button(top, text='连接', command=self._on_connect, width=6).pack(side='left', padx=(8, 2))
         ttk.Button(top, text='断开', command=self._on_disconnect, width=6).pack(side='left', padx=2)
         self.refresh_ports()
 
@@ -572,12 +615,19 @@ class ChannelView(ttk.Frame):
         mid.pack(fill='both', expand=True, padx=4, pady=2)
         self.display = scrolledtext.ScrolledText(
             mid, wrap='none', height=20,
-            font=('Consolas', 10) if sys.platform == 'win32' else ('Courier New', 10),
+            font=self.DISPLAY_FONT,
             background='#ffffff', foreground='#1e1e1e',
-            insertbackground='#000000'
+            insertbackground='#000000',
+            takefocus=1, highlightthickness=1, highlightbackground='#cccccc'
         )
         self.display.pack(fill='both', expand=True)
+        self._init_ansi_tags()
         self.display.configure(state='disabled')
+        # 显示区即终端：点一下获得焦点，之后按键直发本通道串口
+        self.display.bind('<Button-1>', lambda e: self.display.focus_set())
+        self.display.bind('<FocusIn>', self._on_terminal_focus)
+        self.display.bind('<FocusOut>', self._on_terminal_focus)
+        self.display.bind('<KeyPress>', self._on_terminal_key)
 
         # --- 发送区 ---
         bot = ttk.Frame(self)
@@ -664,6 +714,33 @@ class ChannelView(ttk.Frame):
             messagebox.showwarning('发送失败', err, parent=self)
         return 'break'   # 吞掉事件，避免触发后续默认绑定
 
+    def _on_terminal_focus(self, event=None):
+        """焦点边框提示：蓝色=显示区已获得焦点，键盘直发中。"""
+        try:
+            focused = self.display.focus_get() is self.display
+            self.display.configure(
+                highlightbackground='#4a90d9' if focused else '#cccccc')
+        except Exception:
+            pass
+
+    def _on_terminal_key(self, event):
+        """显示区有焦点时任意按键直发本通道串口。
+        不按 event.state 过滤：真实键盘常带 Mod1(8)/NumLock 位，
+        用它判断 Alt 会误吞回车/TAB。Ctrl+字母交回独立的
+        <Control-KeyPress> 绑定，控制字符(ord<0x20)在此自动跳过。"""
+        key = event.keysym or ''
+        if key in self.TERMINAL_KEYS:
+            data = self.TERMINAL_KEYS[key]
+        else:
+            ch = event.char or ''
+            if len(ch) != 1 or ord(ch) < 0x20:
+                return   # 修饰键 / 控制字符（Ctrl+字母）/ 无字符功能键：不发送
+            data = ch.encode('utf-8')
+        ok, err = self.send_cb(data)
+        if not ok:
+            messagebox.showwarning('发送失败', err, parent=self)
+        return 'break'   # 吞掉，避免 Text 自身处理（如 Tab 切焦点）
+
     def _on_send(self):
         raw = self.entry.get()
         if not raw:
@@ -680,6 +757,7 @@ class ChannelView(ttk.Frame):
             messagebox.showwarning('发送失败', err, parent=self)
 
     def _on_mode_change(self, event=None):
+        self._ansi_reset()   # 切模式时清掉跨包残留，避免串色
         if self.mode_cb:
             self.mode_cb(self.hex_mode.get())
 
@@ -697,28 +775,309 @@ class ChannelView(ttk.Frame):
         else:
             self.status_var.set('未连接')
 
-    def queue_data(self, direction, data, when=None):
-        if self.hex_mode.get() == 'HEX':
-            s = ' '.join('%02X' % b for b in data)
+    def _init_ansi_tags(self):
+        """建立 ANSI 样式 tag：前景/背景/粗体/下划线各自独立，可叠加。"""
+        font = self.DISPLAY_FONT
+        self.display.tag_configure('ansi_bold', font=(font[0], font[1], 'bold'))
+        self.display.tag_configure('ansi_underline', underline=1)
+        for i, color in enumerate(self.ANSI_COLORS):
+            self.display.tag_configure('ansi_fg%d' % i, foreground=color)
+            self.display.tag_configure('ansi_bg%d' % i, background=color)
+
+    def _ansi_reset(self):
+        self.ansi_buf = b''
+        self.ansi_state = dict(fg=None, bg=None, bold=False,
+                               underline=False, reverse=False)
+
+    @staticmethod
+    def _style_tags(style):
+        fg, bg, bold, underline = style
+        tags = []
+        if fg is not None:
+            tags.append('ansi_fg%d' % fg)
+        if bg is not None:
+            tags.append('ansi_bg%d' % bg)
+        if bold:
+            tags.append('ansi_bold')
+        if underline:
+            tags.append('ansi_underline')
+        return tuple(tags)
+
+    def _flush_ansi_text(self, out, buf):
+        if not buf:
+            return
+        text = buf.decode('utf-8', errors='replace').replace('\r', '')
+        if not text:
+            return
+        st = self.ansi_state
+        fg, bg = st['fg'], st['bg']
+        if st['reverse']:
+            fg, bg = bg, fg
+        out.append((text, (fg, bg, st['bold'], st['underline'])))
+
+    def _apply_sgr(self, params):
+        nums = [int(p) for p in params.split(b';') if p.isdigit()]
+        if not nums:
+            nums = [0]
+        st = self.ansi_state
+        i = 0
+        while i < len(nums):
+            n = nums[i]
+            if n == 0:
+                st.update(fg=None, bg=None, bold=False,
+                          underline=False, reverse=False)
+            elif n == 1:
+                st['bold'] = True
+            elif n in (21, 22):
+                st['bold'] = False
+            elif n == 4:
+                st['underline'] = True
+            elif n == 24:
+                st['underline'] = False
+            elif n == 7:
+                st['reverse'] = True
+            elif n == 27:
+                st['reverse'] = False
+            elif 30 <= n <= 37:
+                st['fg'] = n - 30
+            elif 90 <= n <= 97:
+                st['fg'] = n - 90 + 8
+            elif 40 <= n <= 47:
+                st['bg'] = n - 40
+            elif 100 <= n <= 107:
+                st['bg'] = n - 100 + 8
+            elif n in (38, 48):
+                # 扩展色（256 色 / RGB）：跳过参数，颜色忽略（本工具只用 16 色）
+                if i + 1 < len(nums):
+                    mode = nums[i + 1]
+                    if mode == 5:
+                        i += 2
+                    elif mode == 2:
+                        i += 4
+                    else:
+                        i += 1
+                else:
+                    i += 1
+            i += 1
+
+    def _parse_ansi(self, data):
+        """字节级解析 ANSI SGR，返回 [(文本, (前景,背景,粗体,下划线)), ...]。
+        未完成的转义序列留在 self.ansi_buf，下一包接着解析。"""
+        raw = self.ansi_buf + data if self.ansi_buf else data
+        self.ansi_buf = b''
+        out = []
+        buf = bytearray()
+        state = 'text'      # text / esc / csi
+        params = bytearray()
+        for b in raw:
+            if state == 'text':
+                if b == 0x1b:
+                    self._flush_ansi_text(out, buf)
+                    buf = bytearray()
+                    state = 'esc'
+                else:
+                    buf.append(b)
+            elif state == 'esc':
+                if b == 0x5b:               # '['
+                    state = 'csi'
+                    params = bytearray()
+                else:
+                    state = 'text'          # 非 CSI 转义序列，整段丢弃
+            else:  # csi
+                if 0x30 <= b <= 0x3f:       # 参数字节 0-9 ; : < = > ?
+                    params.append(b)
+                elif 0x40 <= b <= 0x7e:     # 最终字节
+                    if b == 0x6d:           # 'm' = SGR
+                        self._apply_sgr(bytes(params))
+                    state = 'text'
+                    params = bytearray()
+                else:
+                    state = 'text'
+                    params = bytearray()
+        if state == 'csi':
+            self.ansi_buf = b'\x1b[' + bytes(params)
+        elif state == 'esc':
+            self.ansi_buf = b'\x1b'
         else:
-            s = data.decode('utf-8', errors='replace').replace('\r', '')
-        arrow = '<<' if direction == 'RX' else '>>'
+            self._flush_ansi_text(out, buf)
+        return out
+
+    def queue_data(self, direction, data, when=None):
         now = when if when is not None else datetime.datetime.now()
         ts = now.strftime('%H:%M:%S.%f')[:-3]
-        self.pending.append('[%s] %s %s' % (ts, arrow, s))
+        arrow = '<<' if direction == 'RX' else '>>'
+        line = [('[%s] %s ' % (ts, arrow), None)]   # 时间戳前缀固定默认色
+        if self.hex_mode.get() == 'HEX':
+            line.append((' '.join('%02X' % b for b in data), None))
+        else:
+            line.extend(self._parse_ansi(data))
+        self.pending.append(line)
 
     def flush_display(self):
         if not self.pending:
             return
-        text = '\n'.join(self.pending) + '\n'
-        self.pending.clear()
         self.display.configure(state='normal')
-        self.display.insert('end', text)
+        for line in self.pending:
+            for text, style in line:
+                if text:
+                    self.display.insert('end', text,
+                                        self._style_tags(style or (None, None, False, False)))
+            self.display.insert('end', '\n')
+        self.pending.clear()
         lines = int(self.display.index('end-1c').split('.')[0])
         if lines > MAX_DISPLAY_LINES:
             self.display.delete('1.0', '%d.0' % (lines - MAX_DISPLAY_LINES))
         self.display.configure(state='disabled')
         self.display.see('end')
+
+
+# ==================== 自动更新（GitHub Releases） ====================
+def _ver_key(s):
+    """'v1.2' / '1.2.0' / 'V01.03' → 可比较整数元组；末尾 0 视为同版本。"""
+    nums = [int(x) for x in re.findall(r'\d+', str(s or ''))]
+    while len(nums) > 1 and nums[-1] == 0:
+        nums.pop()
+    return tuple(nums) if nums else (0,)
+
+
+def check_update(timeout=15):
+    """查询最新 Release。返回 dict(tag,url,size,notes,newer)；newer=远端版本>本地。"""
+    req = urllib.request.Request(UPDATE_API, headers={
+        'User-Agent': 'SerialDebugger/%s' % VERSION,
+        'Accept': 'application/vnd.github+json',
+    })
+    with urllib.request.urlopen(req, timeout=timeout) as r:
+        data = json.loads(r.read().decode('utf-8'))
+    assets = data.get('assets') or []
+    exes = [a for a in assets if str(a.get('name', '')).lower().endswith('.exe')]
+    if not exes:
+        raise ValueError('最新 Release 里没有 .exe 附件。')
+    exes.sort(key=lambda a: ('serialdebugger' not in str(a.get('name', '')).lower(),
+                             str(a.get('name', ''))))
+    a = exes[0]
+    tag = str(data.get('tag_name') or '')
+    return dict(tag=tag, name=a.get('name', ''), url=a['browser_download_url'],
+                size=int(a.get('size') or 0),
+                notes=str(data.get('body') or '')[:400],
+                newer=_ver_key(tag) > _ver_key(VERSION))
+
+
+def _valid_exe(path, expect_size):
+    """校验 PE(MZ 头) + 大小，防止镜像返回错误页被当成新版本。"""
+    if not os.path.isfile(path):
+        return False
+    if expect_size and os.path.getsize(path) != expect_size:
+        return False
+    try:
+        with open(path, 'rb') as f:
+            return f.read(2) == b'MZ'
+    except OSError:
+        return False
+
+
+def download_update(url, dest, progress=None, timeout=60, expect_size=0, status=None):
+    """多源下载：国内镜像依次尝试，最后回退 GitHub 原地址。
+    progress(done,total)；status(msg) 显示当前源。每源下到 .part 并校验，失败自动切换。"""
+    tmp = dest + '.part'
+    urls = [(m + url, m.rstrip('/')) for m in UPDATE_MIRRORS]
+    urls.append((url, 'GitHub'))
+    last_err = None
+    for u, label in urls:
+        if status:
+            status('正在从 %s 下载…' % label)
+        if progress:
+            progress(0, expect_size)
+        try:
+            req = urllib.request.Request(u, headers={
+                'User-Agent': 'SerialDebugger/%s' % VERSION})
+            with urllib.request.urlopen(req, timeout=timeout) as r, open(tmp, 'wb') as f:
+                total = int(r.headers.get('Content-Length') or 0) or expect_size
+                done = 0
+                while True:
+                    chunk = r.read(64 * 1024)
+                    if not chunk:
+                        break
+                    f.write(chunk)
+                    done += len(chunk)
+                    if progress:
+                        progress(done, total)
+            if not _valid_exe(tmp, expect_size):
+                raise ValueError('下载内容不是有效的 exe（镜像可能返回错误页或旧文件）')
+            os.replace(tmp, dest)
+            if status:
+                status('下载完成（来源：%s）' % label)
+            return done
+        except Exception as e:
+            last_err = e
+            try:
+                if os.path.exists(tmp):
+                    os.remove(tmp)
+            except OSError:
+                pass
+    raise RuntimeError('所有下载源均失败，最后一次错误：%s' % last_err)
+
+
+def _write_update_bat(exe_path, new_path, pid, version=None):
+    """自替换脚本：等旧 exe 可独占 → 移为历史备份 → 新 exe 就位 → 重启 → 删自身。
+    用 `move OLD->BAK` 成功与否判断进程真退出（运行中的 exe 无法 move）。
+    失败写日志到 temp 并删自身，绝不 pause（本 bat 后台启动，pause 会永久挂起）。"""
+    ver = version or VERSION
+    tmpdir = tempfile.gettempdir()
+    bat = os.path.join(tmpdir, '_serialdebugger_update_%d.bat' % pid)
+    exe_dir = os.path.dirname(exe_path).replace('\\', '/')
+    log = '%s/serialdebugger_update_error.log' % tmpdir.replace('\\', '/')
+    lines = [
+        '@echo off',
+        'set "OLD=%s"' % exe_path,
+        'set "NEW=%s"' % new_path,
+        'set "BASE=%s/SerialDebugger.v%s.exe.bak"' % (exe_dir, ver),
+        'set "LOG=%s"' % log,
+        'set "BAK=%BASE%"',
+        'if not exist "%BAK%" goto wait',
+        'set /a N=0',
+        ':next',
+        'set /a N+=1',
+        'set "BAK=%BASE%.%N%"',
+        'if exist "%BAK%" if %N% LSS 99 goto next',
+        ':wait',
+        'set /a TRY=0',
+        ':waitloop',
+        'move /Y "%OLD%" "%BAK%" >nul 2>nul',
+        'if not errorlevel 1 goto install',
+        'set /a TRY+=1',
+        'if %TRY% GTR 90 goto giveup',
+        'ping -n 2 127.0.0.1 >nul',
+        'goto waitloop',
+        ':install',
+        'move /Y "%NEW%" "%OLD%" >nul 2>nul',
+        'if not errorlevel 1 goto done',
+        'move /Y "%BAK%" "%OLD%" >nul 2>nul',
+        'echo move NEW to OLD failed, rolled back at %DATE% %TIME% > "%LOG%"',
+        'del "%~f0"',
+        'exit /b 1',
+        ':done',
+        'start "" "%OLD%"',
+        'del "%~f0"',
+        'exit /b 0',
+        ':giveup',
+        'echo old exe still locked after timeout at %DATE% %TIME% > "%LOG%"',
+        'del "%~f0"',
+        'exit /b 1',
+    ]
+    with open(bat, 'w', encoding='ascii', newline='\r\n') as f:
+        f.write('\r\n'.join(lines) + '\r\n')
+    return bat
+
+
+def apply_update(new_path):
+    """启动自替换脚本并关闭当前进程。源码模式不支持，抛异常。"""
+    if not getattr(sys, 'frozen', False):
+        raise ValueError('源码运行模式不支持自动替换自身，请用打包后的 exe 更新。')
+    exe = os.path.abspath(sys.executable)
+    bat = _write_update_bat(exe, os.path.abspath(new_path), os.getpid(), VERSION)
+    subprocess.Popen(['cmd', '/c', bat],
+                     creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
+    return bat
 
 
 # ==================== 主程序 ====================
@@ -744,6 +1103,7 @@ class App:
         self.tab_views = []   # 当前显示的页签（由「添加选项卡」手动控制）
         self.ports = []       # 最近一次扫描到的可用 COM 列表（供添加/下拉用）
         self.sys_lines = []
+        self._updating = False
         self._build_ui()
         self.root.protocol('WM_DELETE_WINDOW', self._on_close)
         self.root.after(UI_POLL_MS, self._poll)
@@ -760,6 +1120,11 @@ class App:
         # 最右：手动增删选项卡（页签的增减只由这两个按钮控制）
         ttk.Button(bar, text='删除选项卡', command=self._remove_tab, width=12).pack(side='right', padx=2)
         ttk.Button(bar, text='添加选项卡', command=self._add_tab, width=12).pack(side='right', padx=(4, 2))
+        # 检查更新（最右，紧挨窗口边缘）
+        self.btn_update = ttk.Button(bar, text='检查更新', command=self.on_update, width=10)
+        self.btn_update.pack(side='right', padx=(4, 2))
+        # 更新进度条：平时高度占位很小
+        self.pb = ttk.Progressbar(self.root, orient='horizontal', mode='determinate', maximum=100)
 
         # 页签：启动为空，由「添加选项卡」逐个建立
         self.nb = ttk.Notebook(self.root)
@@ -891,6 +1256,22 @@ class App:
                 self.sys_lines.append('%s %s' % (
                     datetime.datetime.now().strftime('%H:%M:%S'), msg[1]))
                 sys_dirty = True
+            elif kind == 'update_ck':
+                self._apply_update_ck(msg[1])
+            elif kind == 'update_status':
+                self._dl_source = msg[1]
+                self.info_var.set(msg[1])
+            elif kind == 'update_prog':
+                done, total = msg[1], msg[2]
+                self.pb.configure(maximum=max(1, total or 100))
+                self.pb['value'] = done
+                self.info_var.set('%s — %.1f / %.1f MB' % (
+                    getattr(self, '_dl_source', ''), done / 1048576.0,
+                    (total or done) / 1048576.0))
+            elif kind == 'update_dl_done':
+                self._apply_update_done(msg[1], msg[2])
+            elif kind == 'update_err':
+                self._apply_update_err(msg[1])
         # 队列积压告警（超过阈值说明 UI 处理跟不上接收速度）。限流：10 秒最多一条。
         if qsize_before > 2000:
             now_ts = time.monotonic()
@@ -911,6 +1292,104 @@ class App:
             self.sys_lines.clear()
             self.sys_text.configure(state='disabled')
             self.sys_text.see('end')
+
+    # ---- 自动更新 ----
+    def _pb_show(self, indeterminate=False):
+        self.pb.stop()
+        self.pb.configure(mode='indeterminate' if indeterminate else 'determinate', maximum=100)
+        self.pb['value'] = 0
+        if not self.pb.winfo_ismapped():
+            self.pb.pack(fill='x', padx=6, pady=(0, 2), before=self.nb)
+        if indeterminate:
+            self.pb.start(12)
+
+    def _pb_hide(self):
+        self.pb.stop()
+        self.pb.configure(mode='determinate', maximum=100)
+        self.pb['value'] = 0
+        if self.pb.winfo_ismapped():
+            self.pb.pack_forget()
+
+    def on_update(self):
+        if getattr(self, '_updating', False):
+            return
+        self._updating = True
+        self._dl_source = ''
+        self.btn_update.configure(state='disabled')
+        self.info_var.set('正在检查更新…（GitHub Releases，超时 15 秒）')
+        self._pb_show(indeterminate=True)
+        threading.Thread(target=self._update_worker, daemon=True).start()
+
+    def _update_worker(self):
+        try:
+            info = check_update()
+            self.q.put(('update_ck', info))
+        except urllib.error.HTTPError as e:
+            self.q.put(('update_err',
+                        '检查失败：GitHub 返回 HTTP %s。若该仓库还没有 Release，先按发布步骤建一个。' % e.code))
+        except Exception as e:
+            self.q.put(('update_err', '检查更新失败：%s' % e))
+
+    def _dl_worker(self, url, path, size=0):
+        def cb(done, total):
+            self.q.put(('update_prog', done, total))
+
+        def st(msg):
+            self.q.put(('update_status', msg))
+
+        try:
+            n = download_update(url, path, cb, expect_size=size, status=st)
+            self.q.put(('update_dl_done', path, n))
+        except Exception as e:
+            self.q.put(('update_err', '下载失败：%s' % e))
+
+    def _apply_update_ck(self, info):
+        if not info['newer']:
+            self._pb_hide()
+            self._updating = False
+            self.btn_update.configure(state='normal')
+            self.info_var.set('已是最新版本 v%s（远端 %s）。' % (VERSION, info['tag']))
+            return
+        mb = '发现新版本 %s（当前 v%s），是否下载并更新？\n\n附件：%s（%.1f MB）' % (
+            info['tag'], VERSION, info['name'], info['size'] / 1048576.0)
+        if info['notes']:
+            mb += '\n\n更新说明：\n%s' % info['notes']
+        # 源码模式：下载可以，但无法自替换自身，提前明确告知
+        if not getattr(sys, 'frozen', False):
+            mb += '\n\n[注意] 当前为源码运行（run_serial.bat），下载后无法自动替换自身，需手动替换。'
+        if not messagebox.askyesno('检查更新', mb, parent=self.root):
+            self._pb_hide()
+            self._updating = False
+            self.btn_update.configure(state='normal')
+            self.info_var.set('已取消更新。')
+            return
+        self._pb_show(indeterminate=False)
+        self.info_var.set('正在下载 %s…' % info['name'])
+        dest = os.path.join(APP_DIR, '%s.update.exe' % info['name'])
+        threading.Thread(target=self._dl_worker,
+                         args=(info['url'], dest, info['size']), daemon=True).start()
+
+    def _apply_update_done(self, path, n):
+        self._pb_hide()
+        try:
+            apply_update(path)
+        except Exception as e:
+            self._updating = False
+            self.btn_update.configure(state='normal')
+            messagebox.showinfo('更新包已下载',
+                                '%s\n\n新程序已下载到：\n%s\n\n关闭当前程序后，用它替换 SerialDebugger.exe 即可。'
+                                % (e, path), parent=self.root)
+            self.info_var.set('下载完成，需手动替换（源码模式）。')
+            return
+        self.info_var.set('更新包已就绪，软件即将重启…')
+        self.after(500, self.root.destroy)
+
+    def _apply_update_err(self, msg):
+        self._pb_hide()
+        self._updating = False
+        self.btn_update.configure(state='normal')
+        self.info_var.set(msg)
+        messagebox.showerror('检查更新', msg, parent=self.root)
 
     def _on_close(self):
         if not messagebox.askokcancel('退出', '退出将断开所有串口，日志已自动保存。继续？'):
