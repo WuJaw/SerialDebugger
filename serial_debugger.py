@@ -540,7 +540,7 @@ class ChannelView(ttk.Frame):
         top = ttk.Frame(self)
         top.pack(fill='x', padx=4, pady=(4, 2))
         ttk.Label(top, text='状态:', width=6).pack(side='left')
-        ttk.Label(top, textvariable=self.status_var, foreground='#888888', width=11).pack(side='left')
+        ttk.Label(top, textvariable=self.status_var, foreground='#888888', width=8).pack(side='left')
         ttk.Label(top, text='端口:').pack(side='left', padx=(8, 0))
         self.combo = ttk.Combobox(top, textvariable=self.port_var, state='readonly', width=12)
         self.combo.pack(side='left')
@@ -665,10 +665,11 @@ class ChannelView(ttk.Frame):
         self.display.configure(state='disabled')
 
     def set_status(self, state, info):
+        # 端口已在旁边的下拉框显示，状态栏只留状态文字，避免重复
         if state == 'connected':
-            self.status_var.set('已连接  %s' % info)
+            self.status_var.set('已连接')
         elif state == 'reconnecting':
-            self.status_var.set('重连中…  %s' % info)
+            self.status_var.set('重连中…')
         else:
             self.status_var.set('未连接')
 
