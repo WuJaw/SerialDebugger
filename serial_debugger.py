@@ -21,6 +21,7 @@ import time
 import datetime
 import traceback
 import tkinter as tk
+import tkinter.font as tkfont
 from tkinter import ttk, messagebox, scrolledtext
 
 try:
@@ -644,6 +645,7 @@ class App:
         self.serials = [SerialChannel(i, self.q, self.log_mgr) for i in range(MAX_SERIAL_CH)]
         self.views = {}
         self.tab_views = []   # 当前显示的页签（按扫描顺序），空闲通道不建页签
+        self.tab_close_btns = {}   # view -> 该页签标签右端的 × 按钮
         self.sys_lines = []
         self._build_ui()
         self.root.protocol('WM_DELETE_WINDOW', self._on_close)
@@ -659,18 +661,10 @@ class App:
         if serial is None:
             ttk.Label(bar, text='[未安装 pyserial]', foreground='red').pack(side='left')
 
-        # 顶部栏最右：小 × 关闭当前选中的整个工作选项卡（放在工具栏避免被页签遮挡）
-        self.tab_close_btn = tk.Button(
-            bar, text='×', width=2, font=('Consolas', 11, 'bold'),
-            foreground='#c62828', activeforeground='#ffffff',
-            activebackground='#c62828', relief='flat', bd=0,
-            command=self._close_current_tab)
-        self.tab_close_btn.pack(side='right', padx=(4, 2))
-        ttk.Label(bar, text='关闭选项卡:').pack(side='right')
-
         # 页签：只显示真实扫描到的 COM 口，空闲通道不建页签
         self.nb = ttk.Notebook(self.root)
         self.nb.pack(fill='both', expand=True, padx=6, pady=(0, 6))
+        self.nb.bind('<Configure>', lambda e: self._layout_tab_close_btns())
         self._sync_ports()
 
         # 底部系统消息
@@ -729,8 +723,8 @@ class App:
                 )
                 v.slot = slot
                 ch.set_fmt_mode(v.hex_mode.get())
-                self.nb.add(v, text=port)
-                v.title_cb = lambda text, w=v: self.nb.tab(w, text=text)
+                self.nb.add(v, text=port + '    ')   # 末尾留空给 × 按钮
+                v.title_cb = lambda text, w=v: self.nb.tab(w, text=text + '    ')
                 self.views[ch.name] = v
             v.combo['values'] = ports
             v.port_var.set(port)
@@ -739,25 +733,46 @@ class App:
 
         self.tab_views = new_views
         self.info_var.set('  扫描到 %d 个串口，115200 8N1' % len(ports))
+        self.root.after_idle(self._layout_tab_close_btns)
 
-    def _close_current_tab(self):
-        """关闭当前选中的整个工作选项卡：断开串口、移除页签。刷新可重新扫出。"""
-        sel = self.nb.select()
-        if not sel:
-            return
-        view = next((v for v in self.tab_views if str(v) == str(sel)), None)
-        if view is None:
+    def _layout_tab_close_btns(self):
+        """在每个页签标签右端放一个小 ×（ttk.Notebook 无原生关闭按钮）。"""
+        for b in self.tab_close_btns.values():
+            b.destroy()
+        self.tab_close_btns.clear()
+
+        font = tkfont.Font(font='TkDefaultFont')
+        x = 2   # notebook 左侧内边距
+        for v in self.tab_views:
+            text = self.nb.tab(v, 'text')
+            w = font.measure(text) + 14   # 标签宽 = 文本 + 左右 padding
+            btn = tk.Button(
+                self.nb, text='×', width=2, font=('Consolas', 9, 'bold'),
+                foreground='#c62828', activeforeground='#ffffff',
+                activebackground='#c62828', relief='flat', bd=0,
+                command=lambda vv=v: self._close_tab(vv))
+            btn.place(x=x + w - 17, y=3)
+            btn.bind('<Enter>', lambda e, b=btn: b.configure(bg='#ffebee'))
+            btn.bind('<Leave>', lambda e, b=btn: b.configure(bg='#f0f0f0'))
+            self.tab_close_btns[v] = btn
+            x += w
+
+    def _close_tab(self, view):
+        """关闭指定工作选项卡：断开串口、移除页签。刷新可重新扫出。"""
+        if view not in self.tab_views:
             return
         port = view.port_var.get()
         slot = getattr(view, 'slot', -1)
         if slot < 0 or slot >= len(self.serials):
             return
         self.serials[slot].stop()
+        self.tab_close_btns.pop(view, None)
         self.nb.forget(view)
         self.views.pop(self.serials[slot].name, None)
         self.tab_views = [v for v in self.tab_views if v is not view]
         if self.tab_views:
             self.nb.select(self.tab_views[0])
+        self._layout_tab_close_btns()
         self.info_var.set('  已关闭 %s 选项卡，剩余 %d 个（刷新可重新扫出）' %
                           (port or self.serials[slot].name, len(self.tab_views)))
 
