@@ -2,7 +2,7 @@
 """
 串口调试助手
 ========================================
-- 8 路串口同时监控，波特率/数据位/校验/停止位按页签可选（默认 115200 8N1）
+- 多串口同时监控（数量不限），波特率/数据位/校验/停止位按页签可选（默认 115200 8N1，波特率最高 3M）
 - 每个通道下拉选择 COM 口，独立线程收发
 - 日志：每通道每小时一个文件，缓冲写入 + 每秒 flush
        路径 = logs/20261207/14/COM3_20261207_14.log（按日期/小时分目录）
@@ -40,11 +40,10 @@ if getattr(sys, 'frozen', False):
 else:
     APP_DIR = os.path.dirname(os.path.abspath(__file__))
 
-MAX_SERIAL_CH     = 8
-
 # 串口参数：每个选项卡独立可选，默认 115200 8N1
 BAUD_CHOICES      = ['300', '600', '1200', '2400', '4800', '9600',
-                     '19200', '38400', '57600', '115200', '230400', '460800', '921600']
+                     '19200', '38400', '57600', '115200', '230400', '460800',
+                     '921600', '1000000', '1500000', '2000000', '3000000']
 DATABITS_CHOICES  = ['8', '7', '6', '5']
 PARITY_CHOICES    = ['N', 'E', 'O', 'M', 'S']       # None/Even/Odd/Mark/Space
 STOPBITS_CHOICES  = ['1', '1.5', '2']
@@ -537,41 +536,36 @@ class ChannelView(ttk.Frame):
         self.status_var = tk.StringVar(value='未连接')
         self.port_var = tk.StringVar()
 
-        # --- 顶部控制栏 ---
+        # --- 顶部控制栏：状态 / 端口 / 连接断开 / 串口参数，全部一行 ---
         top = ttk.Frame(self)
         top.pack(fill='x', padx=4, pady=(4, 2))
         ttk.Label(top, text='状态:', width=6).pack(side='left')
-        ttk.Label(top, textvariable=self.status_var, foreground='#888888').pack(side='left')
-        ttk.Label(top, text='  端口:', width=7).pack(side='left')
-        self.combo = ttk.Combobox(top, textvariable=self.port_var, state='readonly', width=14)
+        ttk.Label(top, textvariable=self.status_var, foreground='#888888', width=11).pack(side='left')
+        ttk.Label(top, text='端口:').pack(side='left', padx=(8, 0))
+        self.combo = ttk.Combobox(top, textvariable=self.port_var, state='readonly', width=12)
         self.combo.pack(side='left')
         self.combo.bind('<<ComboboxSelected>>', lambda e: self._update_title())
-        ttk.Button(top, text='连接', command=self._on_connect, width=7).pack(side='left', padx=(6, 2))
-        ttk.Button(top, text='断开', command=self._on_disconnect, width=7).pack(side='left', padx=2)
-        self.refresh_ports()
+        ttk.Button(top, text='连接', command=self._on_connect, width=6).pack(side='left', padx=(6, 2))
+        ttk.Button(top, text='断开', command=self._on_disconnect, width=6).pack(side='left', padx=2)
 
-        # --- 串口参数行：每个选项卡独立，默认 115200 8N1 ---
-        pb = ttk.Frame(self)
-        pb.pack(fill='x', padx=4, pady=(0, 2))
         self.baud_var = tk.StringVar(value=str(DEFAULT_BAUDRATE))
         self.databits_var = tk.StringVar(value=DEFAULT_DATABITS)
         self.parity_var = tk.StringVar(value=DEFAULT_PARITY)
         self.stopbits_var = tk.StringVar(value=DEFAULT_STOPBITS)
-        ttk.Label(pb, text='波特率:', width=7).pack(side='left')
-        self.baud_combo = ttk.Combobox(pb, textvariable=self.baud_var,
-                                       values=BAUD_CHOICES, width=9)
+        ttk.Label(top, text='波特率:').pack(side='left', padx=(12, 0))
+        self.baud_combo = ttk.Combobox(top, textvariable=self.baud_var,
+                                       values=BAUD_CHOICES, width=8)
         self.baud_combo.pack(side='left')
-        ttk.Label(pb, text='数据位:').pack(side='left', padx=(8, 0))
-        ttk.Combobox(pb, textvariable=self.databits_var, values=DATABITS_CHOICES,
+        ttk.Label(top, text='数据位:').pack(side='left', padx=(8, 0))
+        ttk.Combobox(top, textvariable=self.databits_var, values=DATABITS_CHOICES,
                      state='readonly', width=4).pack(side='left')
-        ttk.Label(pb, text='校验:').pack(side='left', padx=(8, 0))
-        ttk.Combobox(pb, textvariable=self.parity_var, values=PARITY_CHOICES,
+        ttk.Label(top, text='校验:').pack(side='left', padx=(8, 0))
+        ttk.Combobox(top, textvariable=self.parity_var, values=PARITY_CHOICES,
                      state='readonly', width=4).pack(side='left')
-        ttk.Label(pb, text='停止位:').pack(side='left', padx=(8, 0))
-        ttk.Combobox(pb, textvariable=self.stopbits_var, values=STOPBITS_CHOICES,
+        ttk.Label(top, text='停止位:').pack(side='left', padx=(8, 0))
+        ttk.Combobox(top, textvariable=self.stopbits_var, values=STOPBITS_CHOICES,
                      state='readonly', width=5).pack(side='left')
-        ttk.Label(pb, text='(N无 E偶 O奇 M标 S空)',
-                  foreground='#888888').pack(side='left', padx=(6, 0))
+        self.refresh_ports()
 
         # --- 显示区 ---
         mid = ttk.Frame(self)
@@ -706,8 +700,8 @@ class ChannelView(ttk.Frame):
 class App:
     def __init__(self, root):
         self.root = root
-        self.root.title('串口调试助手  |  COM x8  |  参数按页签设置')
-        self.root.geometry('1000x760')
+        self.root.title('串口调试助手  |  多通道  |  参数按页签设置')
+        self.root.geometry('1320x760')
         # 窗口标题栏图标（源码运行取脚本目录，打包后取 _MEIPASS）
         try:
             base = getattr(sys, '_MEIPASS', os.path.dirname(os.path.abspath(__file__)))
@@ -720,7 +714,7 @@ class App:
         self.log_mgr = LogManager(LOG_DIR)
         # 运行日志的异常/告警回显：走队列送到 UI 线程，避免跨线程操作 tkinter
         RUNTIME.sink = lambda text: self.q.put(('sys', '[运行日志] ' + text))
-        self.serials = [SerialChannel(i, self.q, self.log_mgr) for i in range(MAX_SERIAL_CH)]
+        self.serials = []   # 通道按需创建，无数量上限；槽位 = 列表下标
         self.views = {}
         self.tab_views = []   # 当前显示的页签（由「添加选项卡」手动控制）
         self.ports = []       # 最近一次扫描到的可用 COM 列表（供添加/下拉用）
@@ -766,21 +760,13 @@ class App:
     def _refresh_ports(self):
         """只刷新可用 COM 列表与各页签下拉框，不自动增删页签。"""
         self.ports = [p.device for p in list_ports.comports()] if list_ports else []
-        self.ports = self.ports[:MAX_SERIAL_CH]
         for v in self.tab_views:
             v.combo['values'] = self.ports
         self.info_var.set('  扫描到 %d 个串口  |  %d 个选项卡  |  参数按页签设置' %
                           (len(self.ports), len(self.tab_views)))
 
     def _add_tab(self):
-        """手动添加一个选项卡，自动选一个未被其它页签占用的可用 COM。"""
-        if len(self.tab_views) >= MAX_SERIAL_CH:
-            messagebox.showinfo('提示', '最多 %d 个选项卡' % MAX_SERIAL_CH, parent=self.root)
-            return
-        used_slots = {v.slot for v in self.tab_views}
-        slot = next((i for i in range(MAX_SERIAL_CH) if i not in used_slots), None)
-        if slot is None:
-            return
+        """手动添加一个选项卡，自动选一个未被其它页签占用的可用 COM。通道按需创建，无数量上限。"""
         used_ports = {v.port_var.get() for v in self.tab_views}
         free = [p for p in self.ports if p not in used_ports]
         if not free:
@@ -789,6 +775,12 @@ class App:
                                    parent=self.root)
             return
         port = free[0]
+        # 复用空闲槽位，没有则新建一个通道（槽位 = self.serials 下标）
+        used_slots = {v.slot for v in self.tab_views}
+        slot = next((i for i in range(len(self.serials)) if i not in used_slots), None)
+        if slot is None:
+            slot = len(self.serials)
+            self.serials.append(SerialChannel(slot, self.q, self.log_mgr))
         ch = self.serials[slot]
         v = ChannelView(
             self.nb, ch.name, self.q,
