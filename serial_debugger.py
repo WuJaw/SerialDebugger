@@ -536,7 +536,7 @@ class ChannelView(ttk.Frame):
         self.status_var = tk.StringVar(value='未连接')
         self.port_var = tk.StringVar()
 
-        # --- 顶部控制栏：状态 / 端口 / 连接断开 / 串口参数，全部一行 ---
+        # --- 顶部控制栏：状态 / 端口 / 串口参数 / 连接断开，全部一行 ---
         top = ttk.Frame(self)
         top.pack(fill='x', padx=4, pady=(4, 2))
         ttk.Label(top, text='状态:', width=6).pack(side='left')
@@ -545,8 +545,6 @@ class ChannelView(ttk.Frame):
         self.combo = ttk.Combobox(top, textvariable=self.port_var, state='readonly', width=12)
         self.combo.pack(side='left')
         self.combo.bind('<<ComboboxSelected>>', lambda e: self._update_title())
-        ttk.Button(top, text='连接', command=self._on_connect, width=6).pack(side='left', padx=(6, 2))
-        ttk.Button(top, text='断开', command=self._on_disconnect, width=6).pack(side='left', padx=2)
 
         self.baud_var = tk.StringVar(value=str(DEFAULT_BAUDRATE))
         self.databits_var = tk.StringVar(value=DEFAULT_DATABITS)
@@ -565,6 +563,8 @@ class ChannelView(ttk.Frame):
         ttk.Label(top, text='停止位:').pack(side='left', padx=(8, 0))
         ttk.Combobox(top, textvariable=self.stopbits_var, values=STOPBITS_CHOICES,
                      state='readonly', width=5).pack(side='left')
+        ttk.Button(top, text='连接', command=self._on_connect, width=6).pack(side='left', padx=(12, 2))
+        ttk.Button(top, text='断开', command=self._on_disconnect, width=6).pack(side='left', padx=2)
         self.refresh_ports()
 
         # --- 显示区 ---
